@@ -39,11 +39,16 @@ var assisted=false
 var status=""
 var attempts=0
 var focused=true
+var service=preload("res://platform.gd").new()
+var waiting=false
+var after_ad=""
+var initial_stamp=data.stamp
 
 func _ready():
 	add_child(sound)
 	resized.connect(queue_redraw)
 	restore()
+	if service.api: service.api.ready()
 
 func restore():
 	var r=data.run
@@ -65,6 +70,7 @@ func save():
 	if b and not b.result:
 		data.run={"spec":[b.w,b.h,b.m],"grid":b.grid,"cells":b.cells,"level":level,"elapsed":elapsed,"day":day,"logic":logical,"assisted":assisted}
 	Save.write(data)
+	service.cloud(data)
 
 func go(s):
 	page=s
@@ -80,6 +86,7 @@ func new_game(i):
 	else: begin()
 
 func begin():
+	if interstitial("begin"): return
 	level=pending
 	b=Board.new([[9,9,10],[16,16,40],[30,16,99],custom,[16,16,40]][level])
 	b.changed.connect(animate)
@@ -105,6 +112,7 @@ func now():
 
 func move(i,flag):
 	if generating>=0 or b.result: return
+	if level==4 and not b.ready and i==119: flag=false
 	if flag and b.cells[i]!=1:
 		b.flag(i)
 		feedback(1)
@@ -129,6 +137,7 @@ func open_cell(i):
 	b.reveal(i)
 	if b.result:
 		data.run={}
+		service.games+=1
 		var win=b.result==1
 		if win:
 			data.wins+=1
@@ -136,6 +145,7 @@ func open_cell(i):
 			if level==4: data.daily=day
 			if not assisted and level<3:
 				var key=str(level)
+				if elapsed<data.best.get(key,INF): service.record(level,elapsed)
 				data.best[key]=min(data.best.get(key,INF),elapsed)
 		else:
 			data.loss+=1
@@ -161,7 +171,44 @@ func _notification(what):
 	elif what in [NOTIFICATION_APPLICATION_FOCUS_IN,NOTIFICATION_APPLICATION_RESUMED]: focused=true
 	elif what==NOTIFICATION_WM_CLOSE_REQUEST and b: save()
 
+func interstitial(dest):
+	if service.online() and service.games>=3:
+		service.games=0
+		after_ad=dest
+		waiting=true
+		service.api.show(false)
+		return true
+	return false
+
+func home():
+	if not interstitial("home"): go("home")
+
+func platform_tick():
+	var api=service.api
+	if not api: return
+	if api.incoming!="":
+		var remote=JSON.parse_string(api.incoming)
+		api.incoming=""
+		if data.stamp==initial_stamp and remote.get("stamp",0)>data.stamp and page=="home":
+			data.merge(remote,true)
+			b=null
+			restore()
+			Save.write(data)
+			queue_redraw()
+		elif data.stamp>remote.get("stamp",0): service.cloud(data)
+	if waiting and api.ad!="waiting":
+		waiting=false
+		if after_ad=="begin": begin()
+		elif after_ad=="home": go("home")
+		elif api.ad=="earned": hint()
+		after_ad=""
+		api.ad=""
+		queue_redraw()
+	if api.paused and not waiting: pause()
+
 func _process(dt):
+	platform_tick()
+	if waiting: return
 	if page!="play": return
 	if generating>=0:
 		var end=Time.get_ticks_usec()+7000
@@ -186,6 +233,8 @@ func _process(dt):
 	if finish and now()>=finish:
 		finish=0
 		go("result")
+	for key in fx.keys():
+		if now()-fx[key]>.18: fx.erase(key)
 	if not fx.is_empty() or finish: queue_redraw()
 
 func l(ru,en):
@@ -224,7 +273,7 @@ func menu():
 	var x=view.x*.5
 	var y=view.y*.5
 	var ink=colors[1]
-	var back=go.bind("home")
+	var back=home
 	var title=""
 	var rows=[]
 	match page:
@@ -272,6 +321,11 @@ func menu():
 		"help":
 			title=l("Как играть","How to play")
 			rows=l(["Откройте все клетки без мин.","Цифра показывает число мин","в восьми соседних клетках.","ПКМ или удержание — флаг.","Нажмите цифру, когда рядом","стоит нужное число флагов.","Ошибка во флагах опасна!","Масштаб — кнопки + / −.","Тяните поле для перемещения."],["Reveal every safe tile.","A number counts mines in","the eight surrounding tiles.","Right click or hold to flag.","Tap a number with enough","flags to open its neighbors.","Wrong flags can cost the game!","Zoom with + / −.","Drag to move the board."])
+		"reward":
+			title=l("Подсказка","Hint")
+			rows=l(["Посмотрите рекламу, чтобы","открыть безопасную клетку.","Время не попадёт в рекорды."],["Watch an ad to reveal a safe tile.","No personal best for this run."])
+			button(l("Смотреть","Watch"),x,y+40,300,watch,true)
+			back=go.bind("play")
 		"pause","confirm","result":
 			var confirm=page=="confirm"
 			var done=page=="result"
@@ -283,7 +337,7 @@ func menu():
 			if confirm: back=go.bind("play")
 	label_at(title,Vector2(x,y-194),28,ink)
 	for i in rows.size(): label_at(rows[i],Vector2(x,y-128+i*36),16,ink)
-	button(l("Назад","Back") if page in ["confirm","custom"] else l("В меню","Main menu"),x,y+218,300,back)
+	button(l("Назад","Back") if page in ["confirm","custom","reward"] else l("В меню","Main menu"),x,y+218,300,back)
 
 func adjust(i,d):
 	custom[i]=clampi(custom[i]+d,[5,5,1][i],[30,24,180][i])
@@ -343,7 +397,10 @@ func _draw():
 	button("−",x-130,y,44,magnify.bind(.8))
 	button("+",x-80,y,44,magnify.bind(1.25))
 	button(l("Флаг","Flag"),x+4,y,110,switch_flag,flagging)
-	button(l("Помощь","Hint"),x+109,y,86,hint)
+	if not b.result:
+		button(l("Подсказка","Hint"),x+109,y,86,request_hint)
+	else:
+		button(l("Итог","Result"),x+109,y,86,go.bind("result"))
 	if finish and b.result==1:
 		draw_rect(Rect2(origin,dims).grow(2),colors[2],false,3)
 
@@ -356,6 +413,17 @@ func magnify(f):
 	pan*=z/zoom
 	zoom=z
 	queue_redraw()
+
+func request_hint():
+	if generating>=0: return
+	if service.online() and b.ready:
+		go("reward")
+	else: hint()
+
+func watch():
+	go("play")
+	waiting=true
+	service.api.show(true)
 
 func hint():
 	if not b.ready:
@@ -374,8 +442,10 @@ func cell(p):
 	return int(v.y*b.w+v.x)
 
 func _input(e):
+	if waiting: return
 	if e is InputEventKey and e.pressed and e.keycode==KEY_ESCAPE:
-		if page=="play": pause()
+		if page=="play" and b.result: go("result")
+		elif page=="play": pause()
 		else: go("home")
 		return
 	if e is InputEventMouseMotion or e is InputEventScreenDrag:
