@@ -1,5 +1,8 @@
 config_version=5
 [application]
+config/icon="res://icon.svg"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.965,0.949,0.91,1)
 config/name="Сапёр • Терра"
 run/main_scene="res://main.tscn"
 [display]
@@ -11,3 +14,4 @@ renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
 [input_devices]
 pointing/emulate_mouse_from_touch=false
+

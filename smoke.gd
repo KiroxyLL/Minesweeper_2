@@ -25,11 +25,24 @@ func run():
 	await create_timer(.6).timeout
 	if DisplayServer.get_name()!="headless": root.get_texture().get_image().save_png("user://play.png")
 	c.pause()
+	c.data=c.Save.read()
 	c.restore()
 	assert(c.b.opened>0)
 	c.go("play")
 	c.open_cell(c.b.grid.find(-1))
 	await create_timer(1.3).timeout
-	print("SMOKE ",c.page)
+	assert(c.page=="result")
+	c.pending=4
+	c.begin()
+	c.move(119,false)
+	await process_frame
+	await process_frame
+	assert(c.b.ready)
+	while not c.b.result: c.hint()
+	assert(c.b.result==1 and c.data.wins==1)
+	await create_timer(.4).timeout
+	print("SMOKE PASS")
 	quit()
+
+
 

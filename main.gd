@@ -4,7 +4,7 @@ const Save=preload("res://save.gd")
 const Art=preload("res://tiles.gd")
 const Palette=preload("res://palette.gd")
 const Locale=preload("res://locale.gd")
-var sound=preload("res://sound.gd").new()
+var sound=preload("res://sound.tscn").instantiate()
 var data=Save.read()
 var colors=[]
 var font=ThemeDB.fallback_font
@@ -16,6 +16,7 @@ var b
 var level=0
 var custom=[12,12,22]
 var day=""
+var previous_spec=[]
 var logical=false
 var elapsed=0.0
 var flagging=false
@@ -54,6 +55,7 @@ func restore():
 	var r=data.run
 	if r.is_empty(): return
 	b=Board.new(r.spec)
+	previous_spec=r.spec.map(func(v):return int(v))
 	b.grid=r.grid.map(func(v):return int(v))
 	b.cells=r.cells.map(func(v):return int(v))
 	b.flags=b.cells.count(2)
@@ -79,6 +81,10 @@ func go(s):
 	buttons.clear()
 	queue_redraw()
 
+func replay():
+	if level==3: custom=previous_spec.duplicate()
+	new_game(level)
+
 func new_game(i):
 	pending=i
 	if b and not b.result and (b.ready or b.flags):
@@ -89,6 +95,7 @@ func begin():
 	if interstitial("begin"): return
 	level=pending
 	b=Board.new([[9,9,10],[16,16,40],[30,16,99],custom,[16,16,40]][level])
+	previous_spec=[b.w,b.h,b.m]
 	b.changed.connect(animate)
 	day=Time.get_date_string_from_system(true)
 	logical=data.logic and level!=4
@@ -257,7 +264,14 @@ func button(txt,x,y,w,action,primary=false,h=44):
 	Art.box(self,r,colors[3] if active else (colors[2] if primary else colors[6]),9)
 	var fs=17
 	while fs>11 and font.get_string_size(txt,0,-1,fs).x>w-12: fs-=1
-	label_at(txt,Vector2(x,y),fs,Color.WHITE if primary or active else colors[1])
+	var ink=Color.WHITE if primary or active else colors[1]
+	var p=Vector2(x,y)
+	if txt=="↻":
+		draw_arc(p,9,-PI*.42,PI*1.28,30,ink,2,true)
+		draw_colored_polygon([p+Vector2(-1,-13),p+Vector2(7,-8),p+Vector2(-1,-5)],ink)
+	elif txt=="II":
+		for dx in [-4,4]: draw_line(p+Vector2(dx,-8),p+Vector2(dx,8),ink,3)
+	else: label_at(txt.replace("✓","OK").replace("○","–"),p,fs,ink)
 
 func toggle(k):
 	data[k]=not data[k]
@@ -332,11 +346,11 @@ func menu():
 			title=l("Заменить партию?","Replace game?") if confirm else l("Пауза","Paused")
 			if done: title=l("Победа","You won") if b.result==1 else l("Подрыв","Mine hit")
 			label_at(name_of(level)+"   ·   "+clock(elapsed),Vector2(x,y-100),18,ink)
-			button(l("Начать заново","Start over") if confirm else (l("Ещё раз","Play again") if done else l("Продолжить","Resume")),x,y-20,300,begin if confirm else (new_game.bind(level) if done else go.bind("play")),true)
+			button(l("Начать заново","Start over") if confirm else (l("Ещё раз","Play again") if done else l("Продолжить","Resume")),x,y-20,300,begin if confirm else (replay if done else go.bind("play")),true)
 			if done: button(l("Посмотреть поле","View board"),x,y+36,300,go.bind("play"))
 			if confirm: back=go.bind("play")
 	label_at(title,Vector2(x,y-194),28,ink)
-	for i in rows.size(): label_at(rows[i],Vector2(x,y-128+i*36),16,ink)
+	for i in rows.size(): label_at(rows[i].replace("✓","OK").replace("○","–"),Vector2(x,y-128+i*36),16,ink)
 	button(l("Назад","Back") if page in ["confirm","custom","reward"] else l("В меню","Main menu"),x,y+218,300,back)
 
 func adjust(i,d):
@@ -384,8 +398,8 @@ func _draw():
 		if b.result==-1 and b.cells[i]==2 and b.grid[i]>=0: label_at("×",p,int(step*.7),Color.WHITE)
 	draw_rect(Rect2(0,0,view.x,top),colors[0])
 	draw_rect(Rect2(0,y-34,view.x,70),colors[0])
-	button("II" if not b.result else "‹",x-span+22,30,44,pause if not b.result else go.bind("result"))
-	button("↻",x+span-22,30,44,new_game.bind(level))
+	button("II" if not b.result else "<",x-span+22,30,44,pause if not b.result else go.bind("result"))
+	button("↻",x+span-22,30,44,replay)
 	Art.icon(self,Vector2(x-82,30),28,ink,false)
 	label_at(str(b.m-b.flags if b.result!=1 else 0),Vector2(x-47,30),20,ink)
 	label_at(clock(elapsed),Vector2(x+52,30),20,ink)
@@ -394,9 +408,10 @@ func _draw():
 	if level==4 and not b.ready: caption=l("Начните с точки","Start at the dot")
 	if generating>=0: caption=l("Подбор поля…","Building board…")
 	if not compact: label_at(caption,Vector2(x,77),15,ink)
+	elif generating>=0 or status: label_at(caption,Vector2(x,53),12,ink)
 	button("−",x-130,y,44,magnify.bind(.8))
 	button("+",x-80,y,44,magnify.bind(1.25))
-	button(l("Флаг","Flag"),x+4,y,110,switch_flag,flagging)
+	if not b.result: button(l("Флаг","Flag"),x+4,y,110,switch_flag,flagging)
 	if not b.result:
 		button(l("Подсказка","Hint"),x+109,y,86,request_hint)
 	else:
@@ -427,7 +442,9 @@ func watch():
 
 func hint():
 	if not b.ready:
-		move(119 if level==4 else b.n/2,false)
+		var i=119 if level==4 else b.n/2
+		if b.cells[i]==2: b.flag(i)
+		move(i,false)
 		return
 	for i in b.n:
 		if b.grid[i]>=0 and b.cells[i]!=1:
